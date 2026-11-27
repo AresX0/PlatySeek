@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PlatySeek — isolated browser</title>
+  <link rel="icon" type="image/png" href="/logo.png">
+  <style>
+    body { margin: 0; background: #18212d; color: #fff; font: 14px sans-serif; }
+    header { padding: 10px; display: flex; align-items: center; gap: 16px; }
+    iframe { width: 100%; height: calc(100vh - 75px); border: none; }
+  </style>
+</head>
+<body>
+  <header><img src="/logo.png" alt="PlatySeek logo" width="48" height="48"><strong>PlatySeek · Tor-only browser</strong>
+    <audio controls src="/audio" preload="none"></audio>
+    <span>Press Play for guest audio. No host microphone or clipboard access.</span>
+  </header>
+  <iframe title="Isolated desktop" src="/vnc.html?autoconnect=1&amp;resize=remote"></iframe>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "PasswordManagerEnabled": false,
+  "MetricsReportingEnabled": false,
+  "NetworkPredictionOptions": 2,
+  "DnsOverHttpsMode": "off",
+  "WebRtcIPHandlingPolicy": "disable_non_proxied_udp",
+  "ProxySettings": {
+    "ProxyMode": "fixed_servers",
+    "ProxyServer": "socks5://tor:9050",
+    "ProxyBypassList": "<-loopback>"
+  },
+  "DownloadDirectory": "/tmp/downloads",
+  "PromptForDownloadLocation": false
+}

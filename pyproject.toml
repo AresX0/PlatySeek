@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "platyseek"
+version = "0.1.0"
+description = "Disposable Tor-only browsing and offline research VM launcher"
+requires-python = ">=3.10"
+dependencies = ["pycdlib==1.14.0"]
+
+[project.optional-dependencies]
+build = ["cx-Freeze==7.2.10", "Pillow>=12,<13"]
+
+[project.scripts]
+platyseek = "platyseek.gui:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["platyseek*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+platyseek = ["resources/browser/*", "resources/gateway/*", "resources/guard/*", "resources/branding/*"]
+
+[tool.setuptools.exclude-package-data]
+"*" = ["**/__pycache__/*", "**/*.pyc"]
