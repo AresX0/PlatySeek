@@ -108,6 +108,18 @@ write_files:
       autologin-user=researcher
       autologin-user-timeout=0
       user-session=xfce
+  - path: /etc/xdg/autostart/light-locker.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=Light Locker
+      Hidden=true
+  - path: /etc/xdg/autostart/xscreensaver.desktop
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=XScreenSaver
+      Hidden=true
   - path: /etc/chromium/policies/managed/platyseek.json
     content: |
       {"ProxySettings":{"ProxyMode":"fixed_servers","ProxyServer":"socks5://10.0.2.100:9050","ProxyBypassList":"<-loopback>"},"DnsOverHttpsMode":"off","WebRtcIPHandlingPolicy":"disable_non_proxied_udp","BrowserSignin":0,"SyncDisabled":true}
@@ -121,12 +133,25 @@ write_files:
       Name=PlatySeek Chromium (Tor)
       Exec=/snap/bin/chromium --proxy-server=socks5://10.0.2.100:9050 --proxy-bypass-list=<-loopback> --disable-quic --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 10.0.2.100" https://check.torproject.org/
       Terminal=false
+  - path: /home/researcher/Desktop/Telegram.desktop
+    owner: researcher:researcher
+    defer: true
+    permissions: '0755'
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=Telegram Desktop
+      Exec=/snap/bin/telegram-desktop
+      Terminal=false
   - path: /home/researcher/Desktop/README.txt
     owner: researcher:researcher
     defer: true
     content: |
       PlatySeek: this guest never has general-purpose research networking.
       Browsing profile: Tor SOCKS proxy 10.0.2.100:9050.
+      Telegram Desktop: configure its custom SOCKS5 proxy as 10.0.2.100 port 9050;
+      leave username and password empty. Other guest network routes are blocked.
+      Proxy support and Telegram calls may be limited by Tor.
       Analysis profile: OFFLINE, or public HTTP CONNECT VPN proxy 10.0.2.100:8118.
       Samples appear on a read-only CD as sample.bin. Nothing auto-runs.
       Use only disposable copies; never run samples in this clean template.
@@ -148,27 +173,35 @@ write_files:
       test -x /usr/bin/startxfce4
       test -x /usr/sbin/lightdm
       snap list chromium
+      snap list telegram-desktop
+      test -x /snap/bin/telegram-desktop
       mkdir -p /var/snap/chromium/current/policies/managed
       cp /etc/chromium/policies/managed/platyseek.json /var/snap/chromium/current/policies/managed/platyseek.json
       systemctl disable platyseek-verify.service
       touch /etc/cloud/cloud-init.disabled
       echo PLATYSEEK_TEMPLATE_READY > /dev/ttyS0
       systemctl poweroff
-  - path: /usr/local/sbin/platyseek-install-chromium
+  - path: /usr/local/sbin/platyseek-install-apps
     permissions: '0755'
     content: |
       #!/bin/sh
-      for attempt in 1 2 3; do
-        if snap install chromium; then
-          exit 0
+      for app in chromium telegram-desktop; do
+        installed=false
+        for attempt in 1 2 3; do
+          if snap install "$app"; then
+            installed=true
+            break
+          fi
+          echo "$app snap installation attempt $attempt failed" >&2
+          sleep 10
+        done
+        if [ "$installed" != true ]; then
+          exit 1
         fi
-        echo "Chromium snap installation attempt $attempt failed" >&2
-        sleep 10
       done
-      exit 1
 runcmd:
   - [systemctl, disable, --now, ssh.socket, ssh.service]
-  - [/usr/local/sbin/platyseek-install-chromium]
+  - [/usr/local/sbin/platyseek-install-apps]
   - [systemctl, set-default, graphical.target]
   - [systemctl, daemon-reload]
   - [systemctl, enable, platyseek-verify.service]

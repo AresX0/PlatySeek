@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import ipaddress
 import json
@@ -28,6 +29,9 @@ import pycdlib
 RESOURCES = Path(__file__).parent / "resources"
 MAX_SAMPLE = 64 * 1024 * 1024
 GLUETUN_IMAGE = "qmcgaw/gluetun:v3.41.3"
+WINDOWS_QEMU_SHA256 = "47d57a6072e0bb3bd98f87926eb129eb1736dfe818c67b3b81ef7ce4edd0b3cd"
+WINDOWS_SLIRP_SHA256 = "098093db72095516c877c371942444a508aaa3c546de563bd2ea36ba2e88a646"
+PATCHED_SLIRP_SHA256 = "9336e5559f042488244c3125cdf9ad179d0f7bd651d166247c81bbd459867a87"
 
 
 class PlatySeekError(RuntimeError):
@@ -136,17 +140,22 @@ def sample_iso(data: bytes, destination: Path) -> None:
 def qemu_command(disk: Path, kind: str, gateway_port: int | None = None,
                  sample: Path | None = None, install_iso: Path | None = None,
                  bootstrap: bool = False, seed: Path | None = None,
-                 headless: bool = False) -> list[str]:
+                 headless: bool = False, windows_relay_qemu: Path | None = None) -> list[str]:
     if kind not in ("linux", "windows", "browse"):
         raise PlatySeekError("Unknown VM profile.")
     if bootstrap and (gateway_port is not None or sample is not None or kind == "windows"):
         raise PlatySeekError("Research sessions cannot use setup networking.")
-    args = [executable("qemu-system-x86_64"), "-name", f"PlatySeek-{kind}", "-machine", "q35",
+    qemu = Path(executable("qemu-system-x86_64"))
+    if os.name == "nt" and gateway_port is not None and windows_relay_qemu is None:
+        raise PlatySeekError("The verified Windows VM network relay is unavailable.")
+    args = [str(windows_relay_qemu or qemu), "-name", f"PlatySeek-{kind}", "-machine", "q35",
             "-accel", "whpx" if os.name == "nt" else "kvm", "-accel", "tcg",
             "-m", "4096", "-smp", "2", "-nodefaults", "-no-user-config",
             "-device", "VGA", "-device", "qemu-xhci", "-device", "usb-tablet",
             "-drive", f"file={str(disk).replace(',', ',,')},format=qcow2,if=ide",
             "-monitor", "none", "-serial", "none", "-parallel", "none"]
+    if windows_relay_qemu is not None:
+        args += ["-L", str(qemu.parent / "share")]
     if headless:
         args += ["-display", "none"]
     else:
@@ -160,12 +169,14 @@ def qemu_command(disk: Path, kind: str, gateway_port: int | None = None,
         if bootstrap:
             netdev += ",restrict=off"
         else:
-            if getattr(sys, "frozen", False):
-                relay = [str(Path(sys.executable).with_name("platyseek-relay.exe" if os.name == "nt"
-                                                           else "platyseek-relay")), str(gateway_port)]
+            if os.name == "nt":
+                relay_text = f"platyseek-loopback:{gateway_port}"
             else:
-                relay = [sys.executable, str(Path(__file__).parent.parent / "relay.py"), str(gateway_port)]
-            relay_text = subprocess.list2cmdline(relay) if os.name == "nt" else shlex.join(relay)
+                if getattr(sys, "frozen", False):
+                    relay = [str(Path(sys.executable).with_name("platyseek-relay")), str(gateway_port)]
+                else:
+                    relay = [sys.executable, str(Path(__file__).parent.parent / "relay.py"), str(gateway_port)]
+                relay_text = shlex.join(relay)
             guest_port = 9050 if kind == "browse" else 8118
             netdev += f",restrict=on,guestfwd=tcp:10.0.2.100:{guest_port}-cmd:{relay_text.replace(',', ',,')}"
         args += ["-netdev", netdev, "-device", "e1000,netdev=net0"]
@@ -279,6 +290,7 @@ class Manager:
         services: dict[str, Any] = {"gateway": gateway}
         if scope == "browse":
             gateway.setdefault("environment", {})["TOR_TRANSPORT"] = tor_transport
+            gateway["environment"]["TOR_ALLOW_IP_SOCKS"] = "0" if browser else "1"
             gateway["healthcheck"] = {
                 "test": ["CMD", "test", "-s", "/tmp/tor/control_auth_cookie"],
                 "interval": "1s", "timeout": "1s", "retries": 30,
@@ -513,12 +525,37 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
             raise PlatySeekError("Samples must be non-empty and at most 64 MiB.")
         return data
 
-    def _spawn_vm(self, args: list[str], kind: str) -> None:
+    def _prepare_windows_relay(self) -> tuple[Path, Path]:
+        qemu = Path(executable("qemu-system-x86_64")).resolve()
+        original_slirp = qemu.parent / "libslirp-0.dll"
+        patched_slirp = RESOURCES / "windows_slirp" / "libslirp-0.dll"
+        for path, expected in ((qemu, WINDOWS_QEMU_SHA256), (original_slirp, WINDOWS_SLIRP_SHA256),
+                               (patched_slirp, PATCHED_SLIRP_SHA256)):
+            try:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError as error:
+                raise PlatySeekError(f"Cannot read the required Windows VM networking component: {path.name}") from error
+            if digest != expected:
+                raise PlatySeekError("This Windows QEMU version is not verified for the secure VM relay. "
+                                    "VM networking is blocked; offline VMs remain available.")
+        directory = self.root / "runtime" / "qemu-relay"
+        directory.mkdir(exist_ok=True)
+        staged_qemu = directory / qemu.name
+        for source, target, expected in ((qemu, staged_qemu, WINDOWS_QEMU_SHA256),
+                                         (patched_slirp, directory / "libslirp-0.dll", PATCHED_SLIRP_SHA256)):
+            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+                shutil.copyfile(source, target)
+        return staged_qemu, qemu.parent
+
+    def _spawn_vm(self, args: list[str], kind: str, qemu_directory: Path | None = None) -> None:
         if self.vm is not None:
             raise PlatySeekError("Stop the current VM first.")
         self.vm_log = (self.root / "sessions" / "qemu.log").open("wb")
         try:
-            self.vm = subprocess.Popen(args, stdout=self.vm_log, stderr=self.vm_log)
+            environment = os.environ.copy()
+            if qemu_directory is not None:
+                environment["PATH"] = str(qemu_directory) + os.pathsep + environment.get("PATH", "")
+            self.vm = subprocess.Popen(args, stdout=self.vm_log, stderr=self.vm_log, env=environment)
             self.vm_kind = kind
             time.sleep(2)
             if self.vm.poll() is not None:
@@ -540,6 +577,8 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
 
     def _start_vm(self, kind: str, vpn_config: str, sample_name: str = "",
                   attach_sample: bool = False, tor_transport: str = "ordinary") -> str:
+        if self.vm is not None and self.vm.poll() is not None:
+            self.stop_vm()
         if self.vm is not None:
             raise PlatySeekError("Stop the current VM first.")
         template = self.root / "templates" / f"{kind}.qcow2"
@@ -556,13 +595,17 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
         gateway = None
         scope = "browse" if kind == "browse" else "analysis"
         try:
+            relay_qemu = qemu_directory = None
             if kind == "browse" or vpn_config:
+                if os.name == "nt":
+                    relay_qemu, qemu_directory = self._prepare_windows_relay()
                 if scope in self.gateway_ports:
                     raise PlatySeekError("Stop the existing gateway session before starting this VM.")
                 gateway = self._start_gateway(scope, vpn_config, False, tor_transport)
             args = qemu_command(disk, kind, gateway,
-                                sample_path if attach_sample and kind != "browse" else None)
-            self._spawn_vm(args, kind)
+                                sample_path if attach_sample and kind != "browse" else None,
+                                windows_relay_qemu=relay_qemu)
+            self._spawn_vm(args, kind, qemu_directory)
         except (PlatySeekError, OSError):
             if gateway is not None:
                 self._stop_scope(scope)
@@ -591,12 +634,8 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
     def stop_vm(self) -> str:
         if self.vm is not None:
             if self.vm.poll() is None:
-                self.vm.terminate()
-                try:
-                    self.vm.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    self.vm.kill()
-                    self.vm.wait(timeout=15)
+                self.vm.kill()
+                self.vm.wait(timeout=15)
             self.vm = None
             self.vm_kind = ""
             if self.vm_log is not None:
@@ -647,11 +686,17 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
     def visit_bookmark(self, bookmark_id: str) -> str:
         for entry in self.bookmarks():
             if entry["id"] == bookmark_id:
-                self.docker("exec", self._container(), "chromium", "--disable-setuid-sandbox",
-                            "--user-data-dir=/tmp/profile",
-                            "--new-window", validate_url(entry["url"]))
+                self._open_container_url(entry["url"])
                 return "Bookmark opened inside the Tor browser."
         raise PlatySeekError("Bookmark not found.")
+
+    def _open_container_url(self, url: str) -> None:
+        self.docker("exec", self._container(), "chromium", "--disable-setuid-sandbox",
+                    "--user-data-dir=/tmp/profile", "--new-window", validate_url(url))
+
+    def open_telegram(self) -> str:
+        self._open_container_url("https://web.telegram.org/k/")
+        return "Telegram Web opened inside the Tor browser. Use the local viewer to sign in."
 
     def close(self) -> None:
         self.stop_vm()

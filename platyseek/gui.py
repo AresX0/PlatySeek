@@ -134,13 +134,15 @@ class PlatySeekApp:
         launch = ttk.Frame(frame)
         launch.pack(fill="x")
         self._button(launch, "Start Tor browser container", self._start_browser).pack(side="left", padx=(0, 6))
-        self._button(launch, "Open local browser", lambda: self._run("Opening browser", self.manager.open_browser)).pack(side="left")
+        self._button(launch, "Open local browser", lambda: self._run("Opening browser", self.manager.open_browser)).pack(side="left", padx=(0, 6))
+        self._button(launch, "Open Telegram Web", lambda: self._run("Opening Telegram Web", self.manager.open_telegram)).pack(side="left")
         self._button(frame, "Start Tor browsing VM", self._start_browsing_vm)
-        self._text(frame, "Browsing VM browser proxy: Tor SOCKS 10.0.2.100:9050. Browsing and malware-analysis VM profiles are separate.")
+        self._text(frame, "Browsing VM: Chromium and Telegram Desktop use Tor SOCKS 10.0.2.100:9050. Configure Telegram's custom SOCKS5 proxy in the guest. VM profiles are separate.")
         self._text(frame, "The local viewer supports software-rendered video and guest audio. Press Play in its audio control. DRM/high frame rates are not guaranteed; host microphone and clipboard remain disabled.")
         stop = ttk.Frame(frame)
         stop.pack(fill="x")
         self._button(stop, "Stop browser session", self._stop_browser).pack(side="left", padx=(0, 6))
+        self._button(stop, "Force stop VM", self._stop_vm).pack(side="left", padx=(0, 6))
         self._button(stop, "Wipe browser data", self._wipe_browser).pack(side="left")
         for label, variable, secret in (
             ("Local browser URL:", self.browser_url, False),
@@ -173,7 +175,7 @@ class PlatySeekApp:
             control.pack(side="left", padx=5)
             self._controls.append(control)
         self._button(frame, "Start/resume analysis VM (no sample CD)", self._start_vm)
-        self._button(frame, "Stop current VM", self._stop_vm)
+        self._button(frame, "Force stop VM", self._stop_vm)
         self._button(frame, "Wipe analysis data", self._wipe_vm)
         self._text(frame, "Transfer only a named browser download into an analysis VM. This stops the current analysis session, attaches a sample ISO, and starts a disposable VM; the sample is not executed on the host or automatically in the guest.")
         row = ttk.Frame(frame)
@@ -327,7 +329,7 @@ class PlatySeekApp:
             self._run("Starting analysis VM", lambda: self.manager.start_vm(kind, vpn))
 
     def _stop_vm(self):
-        if self._confirm("Stop VM", "Stop the current VM? Unsaved guest work may be lost."):
+        if self._confirm("Force stop VM", "Force stop the current VM? Unsaved guest work may be lost. The VM disk is retained."):
             self._run("Stopping VM", self.manager.stop_vm)
 
     def _wipe_vm(self):

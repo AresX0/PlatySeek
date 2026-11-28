@@ -1,6 +1,8 @@
 import importlib.util
+import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -39,17 +41,80 @@ class IsolationTests(unittest.TestCase):
     def test_vm_egress_is_restricted_single_public_proxy_forward(self):
         with patch("platyseek.backend.executable", return_value="qemu"):
             for kind, port in (("browse", 9050), ("linux", 8118), ("windows", 8118)):
-                args = qemu_command(self.root / "disk.qcow2", kind, 19050)
+                staged = self.root / "qemu-system-x86_64.exe" if os.name == "nt" else None
+                args = qemu_command(self.root / "disk.qcow2", kind, 19050, windows_relay_qemu=staged)
                 network = args[args.index("-netdev") + 1]
                 self.assertIn("restrict=on", network)
                 self.assertIn(f"guestfwd=tcp:10.0.2.100:{port}-cmd:", network)
+                if os.name == "nt":
+                    self.assertIn("-cmd:platyseek-loopback:19050", network)
                 self.assertNotIn("hostfwd", network)
+
+    @unittest.skipUnless(os.name == "nt", "Windows relay is only used on Windows")
+    def test_windows_network_requires_verified_relay(self):
+        with patch("platyseek.backend.executable", return_value="qemu"):
+            with self.assertRaises(PlatySeekError):
+                qemu_command(self.root / "disk.qcow2", "browse", 19050)
+
+    def test_windows_relay_stages_only_verified_binaries(self):
+        qemu_dir = self.root / "qemu"
+        resource_dir = self.root / "resources"
+        qemu_dir.mkdir()
+        (resource_dir / "windows_slirp").mkdir(parents=True)
+        qemu = qemu_dir / "qemu-system-x86_64.exe"
+        original = qemu_dir / "libslirp-0.dll"
+        patched = resource_dir / "windows_slirp" / "libslirp-0.dll"
+        for path, content in ((qemu, b"qemu"), (original, b"original"), (patched, b"patched")):
+            path.write_bytes(content)
+        digest = lambda content: hashlib.sha256(content).hexdigest()
+        with patch("platyseek.backend.executable", return_value=str(qemu)), \
+                patch("platyseek.backend.RESOURCES", resource_dir), \
+                patch("platyseek.backend.WINDOWS_QEMU_SHA256", digest(b"qemu")), \
+                patch("platyseek.backend.WINDOWS_SLIRP_SHA256", digest(b"original")), \
+                patch("platyseek.backend.PATCHED_SLIRP_SHA256", digest(b"patched")):
+            staged, dependencies = self.manager._prepare_windows_relay()
+            self.assertEqual(staged.read_bytes(), b"qemu")
+            self.assertEqual((staged.parent / "libslirp-0.dll").read_bytes(), b"patched")
+            self.assertEqual(dependencies, qemu_dir)
+            with patch("platyseek.backend.shutil.copyfile") as copy:
+                self.manager._prepare_windows_relay()
+                copy.assert_not_called()
+            original.write_bytes(b"unexpected")
+            with self.assertRaises(PlatySeekError):
+                self.manager._prepare_windows_relay()
 
     def test_setup_networking_cannot_be_combined_with_samples_or_gateway(self):
         with self.assertRaises(PlatySeekError):
             qemu_command(Path("disk"), "linux", sample=Path("sample"), bootstrap=True)
         with self.assertRaises(PlatySeekError):
             qemu_command(Path("disk"), "browse", gateway_port=19050, bootstrap=True)
+
+    def test_force_stop_kills_running_vm_and_retains_disk(self):
+        disk = self.root / "sessions" / "browse.qcow2"
+        disk.write_bytes(b"session")
+        process = Mock()
+        process.poll.return_value = None
+        self.manager.vm = process
+        self.manager.vm_kind = "browse"
+        self.manager.stop_vm()
+        process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with(timeout=15)
+        process.terminate.assert_not_called()
+        self.assertEqual(disk.read_bytes(), b"session")
+        self.assertIsNone(self.manager.vm)
+
+    def test_closed_vm_is_cleaned_before_restart(self):
+        (self.root / "templates" / "linux.qcow2").write_bytes(b"template")
+        (self.root / "sessions" / "linux.qcow2").write_bytes(b"overlay")
+        process = Mock()
+        process.poll.return_value = 0
+        self.manager.vm = process
+        self.manager.vm_kind = "linux"
+        self.manager._spawn_vm = Mock()
+        with patch("platyseek.backend.executable", return_value="qemu"):
+            self.manager.start_vm()
+        process.kill.assert_not_called()
+        self.manager._spawn_vm.assert_called_once()
 
     def test_browser_uses_unprivileged_namespace_guard_and_no_clear_network(self):
         self.manager.password = "test-only"
@@ -75,9 +140,22 @@ class IsolationTests(unittest.TestCase):
     def test_snowflake_preserves_tor_only_namespace_and_rejects_direct_mode(self):
         manifest, _, _ = self.manager._manifest("browse", browser=True, tor_transport="snowflake")
         self.assertEqual(manifest["services"]["gateway"]["environment"]["TOR_TRANSPORT"], "snowflake")
+        self.assertEqual(manifest["services"]["gateway"]["environment"]["TOR_ALLOW_IP_SOCKS"], "0")
         self.assertEqual(manifest["services"]["browser"]["network_mode"], "service:guard")
         with self.assertRaises(PlatySeekError):
             self.manager._manifest("browse", tor_transport="direct")
+
+    def test_browsing_vm_allows_numeric_socks_requests_without_direct_network(self):
+        manifest, _, _ = self.manager._manifest("browse", browser=False, tor_transport="snowflake")
+        self.assertEqual(manifest["services"]["gateway"]["environment"]["TOR_ALLOW_IP_SOCKS"], "1")
+        self.assertTrue(manifest["networks"]["private"]["internal"])
+        self.assertTrue(all(port.startswith("127.0.0.1:") for port in manifest["services"]["gateway"]["ports"]))
+        with patch("platyseek.backend.executable", return_value="qemu"):
+            staged = self.root / "qemu-system-x86_64.exe" if os.name == "nt" else None
+            args = qemu_command(self.root / "disk.qcow2", "browse", 19050, windows_relay_qemu=staged)
+        network = args[args.index("-netdev") + 1]
+        self.assertIn("restrict=on", network)
+        self.assertIn("ipv6=off", network)
 
     def test_snowflake_with_vpn_keeps_transport_in_vpn_namespace(self):
         self.manager.docker = Mock(side_effect=["", "qmcgaw/gluetun@sha256:" + "a" * 64])
@@ -95,6 +173,21 @@ class IsolationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PROXY.main()
         spawn.assert_not_called()
+
+    def test_gateway_enables_numeric_socks_only_for_explicit_vm_setting(self):
+        for value, expected in (("0", []), ("1", ["--SafeSocks", "0"])):
+            with self.subTest(value=value), \
+                    patch.dict(PROXY.os.environ, {"TOR_ALLOW_IP_SOCKS": value}, clear=True), \
+                    patch.object(PROXY.subprocess, "Popen") as spawn:
+                spawn.return_value.wait.return_value = 0
+                with self.assertRaises(SystemExit):
+                    PROXY.main()
+                self.assertEqual(spawn.call_args.args[0], ["tor", "-f", "/etc/tor/torrc", *expected])
+        with patch.dict(PROXY.os.environ, {"TOR_ALLOW_IP_SOCKS": "unexpected"}, clear=True), \
+                patch.object(PROXY.subprocess, "Popen") as spawn:
+            with self.assertRaises(ValueError):
+                PROXY.main()
+            spawn.assert_not_called()
 
     def test_tor_verification_failure_removes_gateway_no_fallback(self):
         self.manager._check_docker = Mock()
@@ -123,6 +216,20 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(self.manager.bookmarks()[0], bookmark)
         self.manager.remove_bookmark(bookmark["id"])
         self.assertEqual(self.manager.bookmarks(), [])
+
+    def test_telegram_opens_only_in_running_isolated_browser(self):
+        self.manager.docker = Mock()
+        with patch("platyseek.backend.webbrowser.open") as host_open:
+            with self.assertRaises(PlatySeekError):
+                self.manager.open_telegram()
+            self.manager.docker.assert_not_called()
+            self.manager.browser_url = "http://127.0.0.1:5800/index.html"
+            self.manager._compose = Mock(return_value="a" * 64)
+            self.manager.open_telegram()
+            host_open.assert_not_called()
+        self.manager.docker.assert_called_once_with(
+            "exec", "a" * 64, "chromium", "--disable-setuid-sandbox",
+            "--user-data-dir=/tmp/profile", "--new-window", "https://web.telegram.org/k/")
 
     def test_url_rejects_lan_credentials_and_non_web_schemes(self):
         for url in ("http://127.0.0.1", "http://192.168.1.2", "http://[::1]",
@@ -214,6 +321,13 @@ class IsolationTests(unittest.TestCase):
             self.assertIn("PLATYSEEK_TEMPLATE_READY", text)
             self.assertIn("systemctl disable platyseek-verify.service", text)
             self.assertIn("/etc/cloud/cloud-init.disabled", text)
+            self.assertIn('for app in chromium telegram-desktop; do', text)
+            self.assertIn("snap list telegram-desktop", text)
+            self.assertIn("Exec=/snap/bin/telegram-desktop", text)
+            self.assertIn("/etc/xdg/autostart/light-locker.desktop", text)
+            self.assertIn("/etc/xdg/autostart/xscreensaver.desktop", text)
+            self.assertIn("Hidden=true", text)
+            self.assertIn("SOCKS5 proxy as 10.0.2.100 port 9050", text)
             self.assertNotIn("lock_passwd: false", text)
         finally:
             image.close()

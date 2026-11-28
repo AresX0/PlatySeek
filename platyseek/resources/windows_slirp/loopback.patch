@@ -1,0 +1,46 @@
+diff --git a/src/misc.c b/src/misc.c
+index e5e2164..d295fa9 100644
+--- a/src/misc.c
++++ b/src/misc.c
+@@ -221,6 +221,41 @@ int fork_exec(struct socket *so, const char *ex)
+     DEBUG_ARG("so = %p", so);
+     DEBUG_ARG("ex = %p", ex);
+ 
++#ifdef _WIN32
++    if (g_str_has_prefix(ex, "platyseek-loopback:")) {
++        const char *value = ex + sizeof("platyseek-loopback:") - 1;
++        char *end = NULL;
++        unsigned long port = strtoul(value, &end, 10);
++        struct sockaddr_in addr = {
++            .sin_family = AF_INET,
++            .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
++            .sin_port = htons((uint16_t)port),
++        };
++        slirp_os_socket fd;
++        if (!g_ascii_isdigit(*value) || *end || port < 1024 || port > 65535) {
++            g_warning("Invalid PlatySeek relay port");
++            return 0;
++        }
++        fd = slirp_socket(AF_INET, SOCK_STREAM, 0);
++        if (not_valid_socket(fd)) {
++            g_warning("Cannot create PlatySeek relay socket");
++            return 0;
++        }
++        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
++            g_warning("Cannot connect to PlatySeek relay");
++            closesocket(fd);
++            return 0;
++        }
++        so->s = fd;
++        slirp_socket_set_fast_reuse(fd);
++        opt = 1;
++        setsockopt(fd, SOL_SOCKET, SO_OOBINLINE, (const void *)&opt, sizeof(int));
++        slirp_set_nonblock(fd);
++        slirp_register_poll_socket(so);
++        return 1;
++    }
++#endif
++
+     if (slirp_socketpair_with_oob(sp) < 0) {
+         return 0;
+     }

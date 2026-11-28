@@ -58,13 +58,40 @@ The accompanying SHA256 file lets you verify the download with `Get-FileHash`.
    Tor gateway and namespace guard images.
 5. Choose **Prepare Linux analysis template**. This downloads the official Ubuntu
    24.04 LTS cloud image, verifies its SHA256 against the official HTTPS manifest,
-   installs XFCE and Chromium in a trusted provisioning VM, and waits for an
+   installs XFCE, Chromium and Telegram Desktop in a trusted provisioning VM, and waits for an
    explicit guest success marker before promoting two independent clean templates.
    Allow up to one hour and at least 20 GiB free space. Software emulation can be slow.
 6. Start a Tor browser container, then **Open local browser**. Use the random
    username/password shown on Browse. The host opens only the local viewer, never
    research URLs. Press **Play** in the viewer for guest audio. Video is
    software-rendered; DRM, low latency and high frame rates are not guaranteed.
+   To use Telegram, select **Open Telegram Web** on Browse after starting the
+   container, then sign in inside the local viewer. The shortcut opens the
+   official WebK client in the Tor browser, not a native host application.
+   The Linux browsing VM also includes Telegram Desktop. In its connection/proxy
+   settings select **SOCKS5**, server `10.0.2.100`, port `9050`, with username
+   and password blank. The guest network is restricted to the Tor gateway; there is no
+   direct fallback. Telegram Desktop requires a Telegram account, and calls may
+   not work over Tor. Alternatively open `https://web.telegram.org/k/` in the VM.
+   Newly prepared Linux guests use passwordless automatic login and disable the
+   automatic screen lockers. Existing templates and session disks are not updated
+   by installing the app; in an existing guest, disable both Light Locker and
+   XScreenSaver in XFCE's Session and Startup application autostart settings.
+   Anyone with access to the VM window can use the guest. The
+   **Force stop VM** button immediately stops QEMU and retains its disk, but
+   unsaved guest work can be lost.
+   The browsing VM permits numeric-IP SOCKS requests for Telegram; Tor's
+   SafeSocks restriction remains enabled for the container browser. The VM's
+   restricted QEMU network blocks direct traffic, including DNS, so this is not
+   a direct connection or a general-purpose routed network.
+   Windows VM networking requires the specifically verified QEMU and libslirp
+   binaries; unverified versions are blocked rather than weakening isolation.
+   The patched library's source, changes and licenses are in
+   `platyseek/resources/windows_slirp`. Offline VMs do not use this relay.
+   Existing Linux templates must be rebuilt to add Telegram Desktop. Rebuilding
+   requires confirmation and deletes existing Linux and browsing VM session disks.
+   The shared clean base also includes Telegram in the separate offline analysis VM;
+   it remains offline unless the restricted analysis VPN proxy is configured.
 
 Optional Windows analysis: supply your own official, licensed, still-supported
 BIOS-compatible x64 ISO, install offline, shut down the guest cleanly, then
@@ -199,7 +226,7 @@ Focused tests cover proxy destination rejection/rebinding protection, Tor startu
 failure cleanup, restricted QEMU commands, safe sample ISO shape, wipe scope,
 bookmark persistence/host-fetch prevention, download checksum failure, GUI
 confirmation, transport selection and worker lifecycle. The Windows validation
-passed **28 focused tests** and **5 live Docker/Snowflake checks**: authenticated
+included **5 live Docker/Snowflake checks**: authenticated
 viewer/audio, blocked direct/bridge/Docker DNS access, bounded harmless download
 transfer, a public HTTPS Tor-exit check, and blocked direct egress during a Tor
 outage. Test environments are removed afterward; exit IPs are not logged.
@@ -207,6 +234,9 @@ Ordinary Tor stalled on this network; Snowflake completed bootstrap successfully
 The clean Linux templates also passed disk checks and an offline boot check.
 VPN routing/kill-switch, a licensed Windows guest, and native Linux-host operation
 remain **unverified**. These checks are not proof of sandbox containment.
+An isolated Windows QEMU guest test additionally verified concurrent Telegram-IP
+SOCKS connections, blocked direct TCP and DNS, private-target rejection, and no
+direct fallback after the Tor gateway stopped.
 
 Run the harmless live checks after preparing the images:
 
@@ -215,6 +245,10 @@ $env:PLATYSEEK_LIVE = "1"
 $env:PLATYSEEK_TRANSPORT = "snowflake" # Or "ordinary" on an unblocked network.
 .\.venv\Scripts\python.exe -m unittest tests.test_live -v
 ```
+
+For the Windows guest test, set `PLATYSEEK_LIVE_VM=1` and run
+`.\.venv\Scripts\python.exe -m unittest tests.test_live_vm -v`. It downloads a
+checksum-verified Ubuntu image and starts a separate disposable VM and gateway.
 
 Before live research, validate on a dedicated host that direct/LAN/DNS access
 fails, a Tor outage does not fall back, VPN outage blocks analysis traffic, and

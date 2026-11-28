@@ -3,6 +3,7 @@
 import base64
 import os
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 import urllib.error
@@ -129,6 +130,27 @@ else:
     raise SystemExit('Unexpected clear-internet fallback')
 """)
         self.assertIn("blocked", output)
+
+
+@unittest.skipUnless(os.environ.get("PLATYSEEK_LIVE") == "1", "Set PLATYSEEK_LIVE=1 for Docker/Tor checks")
+class LiveBrowsingVmGatewayTests(unittest.TestCase):
+    def test_numeric_telegram_address_uses_tor_and_private_address_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="platyseek-vm-gateway-") as directory:
+            manager = Manager(Path(directory))
+            try:
+                port = manager._start_gateway("browse", "", False, os.environ.get("PLATYSEEK_TRANSPORT", "snowflake"))
+                for address, should_connect in (("149.154.167.50", True), ("127.0.0.1", False)):
+                    with self.subTest(address=address), socket.create_connection(("127.0.0.1", port), timeout=15) as conn:
+                        conn.settimeout(90)
+                        conn.sendall(b"\x05\x01\x00")
+                        self.assertEqual(conn.recv(2), b"\x05\x00")
+                        conn.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(address) + b"\x01\xbb")
+                        reply = conn.recv(10)
+                        self.assertGreaterEqual(len(reply), 2)
+                        self.assertEqual(reply[0], 5)
+                        self.assertEqual(reply[1] == 0, should_connect)
+            finally:
+                manager.close()
 
 
 if __name__ == "__main__":

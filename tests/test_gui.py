@@ -94,6 +94,25 @@ class GuiTests(unittest.TestCase):
         self.pump_until(lambda: not self.app._busy)
         self.manager.remove_bookmark.assert_called_once_with("id1")
 
+    def test_telegram_button_opens_inside_browser(self):
+        button = next(control for control in self.app._controls
+                      if isinstance(control, tk.ttk.Button) and control["text"] == "Open Telegram Web")
+        button.invoke()
+        self.pump_until(lambda: not self.app._busy)
+        self.manager.open_telegram.assert_called_once_with()
+
+    def test_force_stop_vm_button_confirms_and_stops_vm(self):
+        buttons = [control for control in self.app._controls
+                   if isinstance(control, tk.ttk.Button) and control["text"] == "Force stop VM"]
+        self.assertEqual(len(buttons), 2)
+        with patch("platyseek.gui.messagebox.askyesno", return_value=False):
+            buttons[0].invoke()
+        self.manager.stop_vm.assert_not_called()
+        with patch("platyseek.gui.messagebox.askyesno", return_value=True):
+            buttons[0].invoke()
+        self.pump_until(lambda: not self.app._busy)
+        self.manager.stop_vm.assert_called_once_with()
+
     def test_worker_failure_is_reported_without_secret_details(self):
         self.manager.status.side_effect = ValueError("password=my-secret")
         with patch("platyseek.gui.messagebox.showerror") as error:

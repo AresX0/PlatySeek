@@ -112,7 +112,13 @@ def main() -> None:
         if transport not in ("ordinary", "snowflake"):
             raise ValueError("Unknown Tor transport")
         configuration = "/etc/tor/snowflake.conf" if transport == "snowflake" else "/etc/tor/torrc"
-        process = subprocess.Popen(["tor", "-f", configuration])
+        allow_ip = os.environ.get("TOR_ALLOW_IP_SOCKS", "0")
+        if allow_ip not in ("0", "1"):
+            raise ValueError("Invalid Tor SOCKS configuration")
+        args = ["tor", "-f", configuration]
+        if allow_ip == "1":
+            args += ["--SafeSocks", "0"]
+        process = subprocess.Popen(args)
         raise SystemExit(process.wait())
 
 

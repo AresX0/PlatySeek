@@ -23,7 +23,8 @@ include = ["platyseek*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-platyseek = ["resources/browser/*", "resources/gateway/*", "resources/guard/*", "resources/branding/*"]
+platyseek = ["resources/browser/*", "resources/gateway/*", "resources/guard/*", "resources/branding/*",
+             "resources/windows_slirp/*"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*", "**/*.pyc"]
